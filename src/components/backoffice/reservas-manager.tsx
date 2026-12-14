@@ -2,10 +2,11 @@
 
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Loader2, Bookmark, Check, X, Search } from "lucide-react";
+import { Plus, Loader2, Bookmark, Check, X, Search, Ticket } from "lucide-react";
 import {
   createReservationAction, closeReservationAction, cancelReservationAction, markReservationPaidAction,
 } from "@/app/actions/backoffice-reservas";
+import { validateSaleCouponAction } from "@/app/actions/backoffice-vendas";
 import { Modal } from "./modal";
 import { EmptyState } from "./bo-ui";
 import { CustomerAutocomplete, type CustomerLite } from "./customer-autocomplete";
@@ -76,6 +77,65 @@ export function ReservasManager({
   // Qual linha está com o seletor de forma de pagamento aberto, e para qual ação.
   const [payFor, setPayFor] = useState<{ id: string; mode: "fechar" | "pagar" } | null>(null);
   const [payMethod, setPayMethod] = useState("DINHEIRO");
+
+  // Fechar venda com PDV completo (cupom, desconto, pagamento dividido).
+  const [closeRow, setCloseRow] = useState<ReservationRow | null>(null);
+  const [cCoupon, setCCoupon] = useState<{ code: string; type: string; value: number; minOrder: number; description?: string } | null>(null);
+  const [cCouponInput, setCCouponInput] = useState("");
+  const [cCouponBusy, setCCouponBusy] = useState(false);
+  const [cDiscount, setCDiscount] = useState("");
+  const [cMethod, setCMethod] = useState("DINHEIRO");
+  const [cSplit, setCSplit] = useState<{ method: string; amount: string; installments: string }[]>([
+    { method: "DINHEIRO", amount: "", installments: "1" },
+    { method: "DEBITO", amount: "", installments: "1" },
+  ]);
+  const toCents = (s: string) => { const n = Number(String(s).trim().replace(/\./g, "").replace(",", ".")); return isNaN(n) ? 0 : Math.round(n * 100); };
+
+  const cSub = closeRow?.total ?? 0;
+  const cCouponCents = (() => {
+    if (!cCoupon || cSub <= 0 || cSub < cCoupon.minOrder) return 0;
+    if (cCoupon.type === "PERCENT") return Math.round(cSub * (cCoupon.value / 100));
+    if (cCoupon.type === "FIXED") return Math.min(cCoupon.value, cSub);
+    return 0;
+  })();
+  const cDiscCents = Math.min(cSub, cCouponCents + toCents(cDiscount));
+  const cTotal = Math.max(0, cSub - cDiscCents);
+  const cIsSplit = cMethod === "MULTIPLO";
+  const cSplitSum = cSplit.reduce((s, r) => s + toCents(r.amount), 0);
+  const cSplitRem = cTotal - cSplitSum;
+  const setCSplitRow = (i: number, k: "method" | "amount" | "installments", v: string) => setCSplit((rows) => rows.map((r, idx) => (idx === i ? { ...r, [k]: v } : r)));
+
+  function openCloseModal(r: ReservationRow) {
+    setCloseRow(r); setCCoupon(null); setCCouponInput(""); setCDiscount(""); setCMethod("DINHEIRO");
+    setCSplit([{ method: "DINHEIRO", amount: "", installments: "1" }, { method: "DEBITO", amount: "", installments: "1" }]);
+  }
+  async function applyCloseCoupon() {
+    const code = cCouponInput.trim();
+    if (!code || cSub <= 0) return;
+    setCCouponBusy(true);
+    const res = await validateSaleCouponAction(code, cSub);
+    setCCouponBusy(false);
+    if (!res.ok) { setCCoupon(null); return toast(res.error ?? "Cupom inválido.", "error"); }
+    setCCoupon({ code: res.code!, type: res.type ?? "", value: res.value ?? 0, minOrder: res.minOrder ?? 0, description: res.description });
+    toast(`Cupom ${res.code} aplicado.`, "success");
+  }
+  async function confirmClose() {
+    if (!closeRow) return;
+    if (cIsSplit) {
+      if (cSplit.filter((r) => toCents(r.amount) > 0).length < 2) return toast("No pagamento dividido, informe ao menos 2 formas.", "error");
+      if (cSplitRem !== 0) return toast(`A soma das formas deve ser igual ao total (${formatCents(cTotal)}).`, "error");
+    }
+    setRowBusy(closeRow.id);
+    const res = await closeReservationAction(closeRow.id, {
+      couponCode: cCoupon?.code,
+      discount: cDiscount || undefined,
+      method: cIsSplit ? undefined : cMethod,
+      payments: cIsSplit ? cSplit.filter((r) => toCents(r.amount) > 0).map((r) => ({ method: r.method, amount: r.amount, installments: r.method === "CARTAO" ? Number(r.installments) || 1 : undefined })) : undefined,
+    });
+    setRowBusy(null);
+    if (res.ok) { toast(`Venda fechada! Pedido ${res.number}.`, "success"); setCloseRow(null); router.refresh(); }
+    else toast(res.error ?? "Erro.", "error");
+  }
 
   async function fechar(id: string, method?: string) {
     setRowBusy(id);
@@ -163,7 +223,7 @@ export function ReservasManager({
                           Registrar pagamento
                         </button>
                       )}
-                      <button onClick={() => (r.paid ? fechar(r.id) : openPay(r.id, "fechar"))} disabled={rowBusy === r.id} className="btn btn-primary px-3 py-2 text-xs">
+                      <button onClick={() => (r.paid ? fechar(r.id) : openCloseModal(r))} disabled={rowBusy === r.id} className="btn btn-primary px-3 py-2 text-xs">
                         {rowBusy === r.id ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />} {r.paid ? "Fechar venda (retirada)" : "Fechar venda"}
                       </button>
                       <button onClick={() => cancelar(r.id)} disabled={rowBusy === r.id} className="btn btn-ghost px-3 py-2 text-xs text-negative">
@@ -267,6 +327,93 @@ export function ReservasManager({
             </button>
           </div>
         </div>
+      </Modal>
+
+      {/* Fechar venda — PDV completo (cupom, desconto, pagamento dividido) */}
+      <Modal open={!!closeRow} onClose={() => setCloseRow(null)} title="Fechar venda da reserva" wide>
+        {closeRow && (
+          <div className="space-y-4">
+            <div className="rounded-[var(--radius)] border border-line p-3 text-sm">
+              <p className="font-semibold">{closeRow.customerName}</p>
+              <ul className="mt-1 font-mono text-xs text-muted">
+                {closeRow.items.map((it, i) => (
+                  <li key={i}>• {it.qty}x {it.productName} ({it.size}/{it.color}) · {formatCents(it.unitPrice * it.qty)}</li>
+                ))}
+              </ul>
+            </div>
+
+            {/* Cupom */}
+            <div className="rounded-[var(--radius)] border border-line p-3">
+              {!cCoupon ? (
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Ticket size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+                    <input className="field py-2.5 pl-9 uppercase" value={cCouponInput} onChange={(e) => setCCouponInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyCloseCoupon(); } }} placeholder="Cupom (opcional)" />
+                  </div>
+                  <button onClick={applyCloseCoupon} disabled={cCouponBusy} className="btn btn-light">{cCouponBusy ? <Loader2 size={16} className="animate-spin" /> : <Ticket size={16} />} Aplicar</button>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2 text-sm">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-positive/40 bg-positive/10 px-2.5 py-1 font-mono text-xs font-semibold text-positive"><Check size={12} /> {cCoupon.code}</span>
+                  <button onClick={() => { setCCoupon(null); setCCouponInput(""); }} className="text-faint hover:text-negative"><X size={16} /></button>
+                </div>
+              )}
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label><span className={label}>Desconto manual (R$)</span>
+                <input className="field" value={cDiscount} onChange={(e) => setCDiscount(e.target.value)} placeholder="0,00" inputMode="decimal" />
+              </label>
+              <label><span className={label}>Forma de pagamento</span>
+                <select className="field" value={cMethod} onChange={(e) => setCMethod(e.target.value)}>
+                  {MANUAL_PAYMENT_METHODS.filter((m) => m !== "A_PRAZO").map((m) => <option key={m} value={m}>{PAYMENT_METHOD_LABELS[m] ?? m}</option>)}
+                  <option value="MULTIPLO">{PAYMENT_METHOD_LABELS.MULTIPLO}</option>
+                </select>
+              </label>
+            </div>
+
+            {/* Pagamento dividido */}
+            {cIsSplit && (
+              <div className="rounded-[var(--radius)] border border-line p-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className={label + " !mb-0"}>Formas (dividido)</span>
+                  <button type="button" onClick={() => setCSplit((rows) => [...rows, { method: "PIX_MANUAL", amount: "", installments: "1" }])} className="btn btn-ghost px-2.5 py-1.5 text-xs"><Plus size={13} /> Forma</button>
+                </div>
+                <div className="space-y-2">
+                  {cSplit.map((r, i) => (
+                    <div key={i} className="flex flex-wrap items-center gap-2">
+                      <select className="field w-40 py-2 text-sm" value={r.method} onChange={(e) => setCSplitRow(i, "method", e.target.value)}>
+                        {(["DINHEIRO", "PIX_MANUAL", "DEBITO", "CARTAO"] as const).map((m) => <option key={m} value={m}>{PAYMENT_METHOD_LABELS[m]}</option>)}
+                      </select>
+                      <input className="field w-28 py-2 text-sm" value={r.amount} onChange={(e) => setCSplitRow(i, "amount", e.target.value)} placeholder="0,00" inputMode="decimal" />
+                      {r.method === "CARTAO" && (
+                        <select className="field w-20 py-2 text-sm" value={r.installments} onChange={(e) => setCSplitRow(i, "installments", e.target.value)} title="Parcelas">
+                          {Array.from({ length: 12 }, (_, n) => n + 1).map((n) => <option key={n} value={n}>{n}x</option>)}
+                        </select>
+                      )}
+                      <button type="button" onClick={() => { const rest = cSplitRem + toCents(r.amount); setCSplitRow(i, "amount", (Math.max(0, rest) / 100).toFixed(2).replace(".", ",")); }} className="btn btn-ghost px-2 py-1.5 text-[0.7rem]">restante</button>
+                      {cSplit.length > 2 && <button type="button" onClick={() => setCSplit((rows) => rows.filter((_, idx) => idx !== i))} className="text-faint hover:text-negative"><X size={15} /></button>}
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-2 text-xs"><span className="text-muted">Soma {formatCents(cSplitSum)} / {formatCents(cTotal)} — </span><span className={cSplitRem === 0 ? "text-positive" : "text-warning"}>{cSplitRem === 0 ? "✓ confere" : cSplitRem > 0 ? `faltam ${formatCents(cSplitRem)}` : `excede ${formatCents(-cSplitRem)}`}</span></div>
+              </div>
+            )}
+
+            <div className="space-y-1 rounded-[var(--radius)] border border-line p-3 text-sm">
+              <div className="flex justify-between text-muted"><span>Subtotal</span><span>{formatCents(cSub)}</span></div>
+              {cDiscCents > 0 && <div className="flex justify-between text-positive"><span>Desconto{cCoupon ? ` (cupom ${cCoupon.code})` : ""}</span><span>− {formatCents(cDiscCents)}</span></div>}
+              <div className="flex justify-between border-t border-line pt-1 font-semibold"><span>Total</span><span>{formatCents(cTotal)}</span></div>
+            </div>
+
+            <div className="flex justify-end gap-3 pt-2">
+              <button onClick={() => setCloseRow(null)} className="btn btn-ghost">Cancelar</button>
+              <button onClick={confirmClose} disabled={rowBusy === closeRow.id} className="btn btn-primary">
+                {rowBusy === closeRow.id ? <Loader2 size={16} className="animate-spin" /> : <Check size={16} />} Fechar venda ({formatCents(cTotal)})
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
     </>
   );
