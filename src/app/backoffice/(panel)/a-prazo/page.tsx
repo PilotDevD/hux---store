@@ -60,11 +60,6 @@ export default async function AprazoPage({ searchParams }: { searchParams: Promi
     };
   });
 
-  const aReceber = rows.reduce((s, r) => s + r.balance, 0);
-  const entradas = rows.reduce((s, r) => s + r.downPayment, 0);
-  const emAberto = rows.filter((r) => !r.fullyPaid).length;
-  const vencidas = rows.reduce((s, r) => s + r.overdueCount, 0);
-
   const byStatus =
     f === "abertas" ? rows.filter((r) => !r.fullyPaid)
     : f === "vencidas" ? rows.filter((r) => r.overdueCount > 0)
@@ -73,6 +68,13 @@ export default async function AprazoPage({ searchParams }: { searchParams: Promi
   const filtered = q
     ? byStatus.filter((r) => `${r.customerName} ${r.sellerName} ${r.number}`.toLowerCase().includes(q))
     : byStatus;
+
+  // Os cards do topo refletem o que está filtrado (cliente/status), não o geral.
+  const aReceber = filtered.reduce((s, r) => s + r.balance, 0);
+  const entradas = filtered.reduce((s, r) => s + r.downPayment, 0);
+  const emAberto = filtered.filter((r) => !r.fullyPaid).length;
+  const vencidas = filtered.reduce((s, r) => s + r.overdueCount, 0);
+  const isFiltered = f !== "todos" || !!q;
 
   const filters = [
     { id: "todos", label: "Todas" },
@@ -90,10 +92,10 @@ export default async function AprazoPage({ searchParams }: { searchParams: Promi
       />
 
       <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard label="A receber" value={formatCents(aReceber)} icon={Wallet} tone="warning" />
-        <StatCard label="Parcelas vencidas" value={String(vencidas)} icon={AlertTriangle} tone="negative" />
-        <StatCard label="Entradas recebidas" value={formatCents(entradas)} icon={HandCoins} tone="positive" />
-        <StatCard label="Crediários em aberto" value={String(emAberto)} icon={CalendarClock} tone="info" />
+        <StatCard label={isFiltered ? "A receber (filtrado)" : "A receber"} value={formatCents(aReceber)} icon={Wallet} tone="warning" />
+        <StatCard label={isFiltered ? "Parcelas vencidas (filtrado)" : "Parcelas vencidas"} value={String(vencidas)} icon={AlertTriangle} tone="negative" />
+        <StatCard label={isFiltered ? "Entradas (filtrado)" : "Entradas recebidas"} value={formatCents(entradas)} icon={HandCoins} tone="positive" />
+        <StatCard label={isFiltered ? "Vendas no filtro" : "Crediários em aberto"} value={String(emAberto)} icon={CalendarClock} tone="info" />
       </div>
 
       <div className="mb-4 flex flex-wrap gap-2">

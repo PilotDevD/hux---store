@@ -28,13 +28,14 @@ function Section({ title, children, hint }: { title: string; children: React.Rea
   );
 }
 
-function RankTable({ rows, unitLabel = "un" }: { rows: { label: string; qty: number; revenue: number }[]; unitLabel?: string }) {
+function RankTable({ rows, unitLabel = "un", scroll = false }: { rows: { label: string; qty: number; revenue: number }[]; unitLabel?: string; scroll?: boolean }) {
   if (rows.length === 0) return <p className="card p-6 text-center text-sm text-muted">Sem dados no período.</p>;
   const max = Math.max(...rows.map((r) => r.qty), 1);
   return (
-    <div className="card divide-y divide-line">
-      {rows.map((r) => (
+    <div className={`card divide-y divide-line${scroll ? " max-h-[32rem] overflow-y-auto" : ""}`}>
+      {rows.map((r, i) => (
         <div key={r.label} className="flex items-center gap-4 px-5 py-3">
+          {scroll && <span className="w-6 shrink-0 text-right font-mono text-xs text-faint">{i + 1}</span>}
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium">{r.label}</p>
             <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-elevated">
@@ -78,7 +79,7 @@ export default async function RelatoriosPage({ searchParams }: { searchParams: P
       select: {
         channel: true, subtotal: true, discountTotal: true, total: true, couponId: true,
         soldByUserId: true, soldByName: true,
-        items: { select: { brand: true, productName: true, type: true, qty: true, lineTotal: true } },
+        items: { select: { brand: true, productName: true, type: true, size: true, color: true, sku: true, qty: true, lineTotal: true } },
       },
     }),
     db.user.findMany({ select: { id: true, displayName: true, commissionPct: true } }),
@@ -97,12 +98,16 @@ export default async function RelatoriosPage({ searchParams }: { searchParams: P
   const catMap = new Map<string, { qty: number; revenue: number }>();
   const prodMap = new Map<string, { qty: number; revenue: number }>();
   const brandMap = new Map<string, { qty: number; revenue: number }>();
+  // Detalhe por peça (produto + cor + tamanho) para planejar reposição de estoque.
+  const variantMap = new Map<string, { qty: number; revenue: number }>();
   for (const o of orders) {
     for (const it of o.items) {
       const cat = PRODUCT_TYPE_LABELS[it.type as ProductType] ?? it.type;
       const c = catMap.get(cat) ?? { qty: 0, revenue: 0 }; c.qty += it.qty; c.revenue += it.lineTotal; catMap.set(cat, c);
       const p = prodMap.get(it.productName) ?? { qty: 0, revenue: 0 }; p.qty += it.qty; p.revenue += it.lineTotal; prodMap.set(it.productName, p);
       const b = brandMap.get(it.brand) ?? { qty: 0, revenue: 0 }; b.qty += it.qty; b.revenue += it.lineTotal; brandMap.set(it.brand, b);
+      const vlabel = `${it.productName} · ${it.color} · ${it.size}`;
+      const vv = variantMap.get(vlabel) ?? { qty: 0, revenue: 0 }; vv.qty += it.qty; vv.revenue += it.lineTotal; variantMap.set(vlabel, vv);
     }
   }
   const toRows = (m: Map<string, { qty: number; revenue: number }>, n?: number) =>
@@ -111,6 +116,8 @@ export default async function RelatoriosPage({ searchParams }: { searchParams: P
   const byCategory = toRows(catMap);
   const byBrand = toRows(brandMap);
   const topProducts = toRows(prodMap, 10);
+  const allProducts = toRows(prodMap);     // TODOS os produtos vendidos (sem corte)
+  const byVariant = toRows(variantMap);    // TODAS as peças por cor/tamanho
   const totalItems = [...catMap.values()].reduce((s, v) => s + v.qty, 0);
 
   // ---- expenses ----
@@ -157,7 +164,9 @@ export default async function RelatoriosPage({ searchParams }: { searchParams: P
     ] },
     { title: "Produtos vendidos por categoria", headers: ["Categoria", "Qtd", "Receita"], rows: byCategory.map((r) => [r.label, r.qty, formatCents(r.revenue)]) },
     { title: "Vendas por marca", headers: ["Marca", "Qtd", "Receita"], rows: byBrand.map((r) => [r.label, r.qty, formatCents(r.revenue)]) },
-    { title: "Produtos mais vendidos", headers: ["Produto", "Qtd", "Receita"], rows: topProducts.map((r) => [r.label, r.qty, formatCents(r.revenue)]) },
+    { title: "Produtos mais vendidos (Top 10)", headers: ["Produto", "Qtd", "Receita"], rows: topProducts.map((r) => [r.label, r.qty, formatCents(r.revenue)]) },
+    { title: "Todos os produtos vendidos", headers: ["Produto", "Qtd", "Receita"], rows: allProducts.map((r) => [r.label, r.qty, formatCents(r.revenue)]) },
+    { title: "Vendas por peça (cor/tamanho)", headers: ["Peça", "Qtd", "Receita"], rows: byVariant.map((r) => [r.label, r.qty, formatCents(r.revenue)]) },
     { title: "Despesas por categoria", headers: ["Categoria", "Valor"], rows: expenseRows.map((r) => [r.label, formatCents(r.amount)]) },
     { title: "Comissões dos vendedores", headers: ["Vendedor", "Vendas", "Receita", "%", "Comissão"], rows: sellerRows.map((r) => [r.name, r.count, formatCents(r.net), `${r.pct}%`, formatCents(r.commission)]) },
     { title: "Embaixadores (cashback)", headers: ["Embaixador", "Cupom", "Usos", "Receita gerada", "%", "Cashback"], rows: ambRows.map((r) => [r.name, r.code, r.count, formatCents(r.net), `${r.pct}%`, formatCents(r.cashback)]) },
@@ -193,6 +202,14 @@ export default async function RelatoriosPage({ searchParams }: { searchParams: P
 
       <Section title="Produtos mais vendidos (Top 10)" hint="por quantidade">
         <RankTable rows={topProducts} />
+      </Section>
+
+      <Section title="Todos os produtos vendidos" hint={`${allProducts.length} modelos · por quantidade`}>
+        <RankTable rows={allProducts} scroll />
+      </Section>
+
+      <Section title="Vendas por peça (cor / tamanho)" hint={`${byVariant.length} variações · para reposição`}>
+        <RankTable rows={byVariant} scroll />
       </Section>
 
       {/* Despesas */}
