@@ -251,6 +251,66 @@ export async function changeOrderPaymentMethodAction(
   return { ok: true };
 }
 
+/**
+ * Alterar uma venda para PAGAMENTO DIVIDIDO (item 2/9). Ex.: a vendedora lançou
+ * tudo como débito mas era parte dinheiro + parte débito — aqui reescreve as
+ * formas. Ajusta o caixa pela diferença de dinheiro. Não se aplica a venda a
+ * prazo nem a vendas que já tiveram estorno (use os estornos nesses casos).
+ */
+export async function changeOrderToSplitAction(
+  number: string,
+  payments: { method: string; amount: string; installments?: number }[],
+): Promise<{ ok: boolean; error?: string }> {
+  const staff = await requireModule("pedidos");
+  const order = await db.order.findUnique({ where: { number }, include: { payments: true, installments: true } });
+  if (!order) return { ok: false, error: "Pedido não encontrado." };
+  if (order.status === "CANCELADO") return { ok: false, error: "Pedido cancelado." };
+  if (order.paymentMethod === "A_PRAZO" || order.installments.length > 0) return { ok: false, error: "Venda a prazo não permite trocar a forma aqui." };
+  if (order.payments.some((p) => p.kind === "ESTORNO")) return { ok: false, error: "Esta venda já teve estorno. Ajuste pelos estornos por forma." };
+
+  const rows = payments
+    .map((p) => ({ method: p.method, amount: parseReaisToCents(p.amount), installments: p.method === "CARTAO" ? (p.installments ?? 1) : null }))
+    .filter((r) => r.amount > 0);
+  if (rows.some((r) => !(SPLIT_PAYMENT_METHODS as readonly string[]).includes(r.method))) return { ok: false, error: "Forma de pagamento inválida no pagamento dividido." };
+  if (rows.length < 2) return { ok: false, error: "Informe ao menos 2 formas com valor." };
+  const sum = rows.reduce((s, r) => s + r.amount, 0);
+  if (sum !== order.total) return { ok: false, error: `A soma das formas (${formatCents(sum)}) deve ser igual ao total da venda (${formatCents(order.total)}).` };
+
+  // Caixa: ajusta pela diferença entre o dinheiro antigo e o novo (só se confirmado).
+  const confirmed = order.paymentStatus === "CONFIRMADO";
+  const hadRows = order.payments.length > 0;
+  const oldCash = hadRows
+    ? order.payments.filter((p) => p.kind === "PAGAMENTO" && p.method === "DINHEIRO").reduce((s, p) => s + p.amount, 0)
+    : (order.paymentMethod === "DINHEIRO" ? order.total : 0);
+  const newCash = rows.filter((r) => r.method === "DINHEIRO").reduce((s, r) => s + r.amount, 0);
+  const cashDelta = newCash - oldCash;
+  const cardInst = rows.find((r) => r.method === "CARTAO")?.installments ?? null;
+
+  try {
+    await db.$transaction(async (tx) => {
+      if (confirmed && cashDelta !== 0) {
+        await tx.cashEntry.create({
+          data: {
+            kind: cashDelta > 0 ? "ENTRADA" : "SAIDA", amount: Math.abs(cashDelta),
+            note: `Troca p/ pagamento dividido — ${number}`, userId: staff.id, userName: staff.displayName,
+          },
+        });
+      }
+      await tx.orderPayment.deleteMany({ where: { orderId: order.id } });
+      await tx.orderPayment.createMany({ data: rows.map((r) => ({ orderId: order.id, kind: "PAGAMENTO", method: r.method, amount: r.amount, installments: r.installments, userId: staff.id, userName: staff.displayName })) });
+      await tx.order.update({ where: { id: order.id }, data: { paymentMethod: "MULTIPLO", cardInstallments: cardInst } });
+      await tx.orderEvent.create({ data: { orderId: order.id, status: order.status, note: `Pagamento dividido: ${rows.map((r) => `${payLabel(r.method)} ${formatCents(r.amount)}`).join(" + ")}.` } });
+    });
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "Erro ao dividir o pagamento." };
+  }
+  await logAudit({ staff, action: "UPDATE", entity: "Pedido", entityId: number, summary: `Alterou o pedido ${number} para pagamento dividido: ${rows.map((r) => `${payLabel(r.method)} ${formatCents(r.amount)}`).join(" + ")}`, meta: { antes: order.paymentMethod, formas: rows } });
+  revalidatePath(`/backoffice/pedidos/${number}`);
+  revalidatePath("/backoffice/vendas");
+  revalidatePath("/backoffice");
+  return { ok: true };
+}
+
 export async function markRemarketedAction(number: string): Promise<{ ok: boolean }> {
   const staff = await requireModule("pedidos");
   const order = await db.order.findUnique({ where: { number } });

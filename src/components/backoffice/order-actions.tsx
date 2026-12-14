@@ -2,10 +2,10 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { CheckCircle2, PackageCheck, Truck, Home, XCircle, Loader2, Undo2, RefreshCw } from "lucide-react";
+import { CheckCircle2, PackageCheck, Truck, Home, XCircle, Loader2, Undo2, RefreshCw, Plus, X } from "lucide-react";
 import {
   confirmPaymentAction, setOrderStatusAction, shipOrderAction, cancelOrderAction,
-  refundOrderPaymentAction, changeOrderPaymentMethodAction,
+  refundOrderPaymentAction, changeOrderPaymentMethodAction, changeOrderToSplitAction,
 } from "@/app/actions/backoffice-orders";
 import { settleOrderBoletosAction } from "@/app/actions/backoffice-boletos";
 import { useToast } from "@/components/ui/toast";
@@ -41,6 +41,15 @@ export function OrderActions({
   const [refundAmount, setRefundAmount] = useState("");
   const [showChange, setShowChange] = useState(false);
   const [changeMethod, setChangeMethod] = useState("");
+  const [changeMode, setChangeMode] = useState<"single" | "split">("single");
+  const [splitRows, setSplitRows] = useState<{ method: string; amount: string; installments: string }[]>([
+    { method: "DINHEIRO", amount: "", installments: "1" },
+    { method: "DEBITO", amount: "", installments: "1" },
+  ]);
+  const toCents = (s: string) => { const n = Number(String(s).trim().replace(/\./g, "").replace(",", ".")); return isNaN(n) ? 0 : Math.round(n * 100); };
+  const splitSum = splitRows.reduce((s, r) => s + toCents(r.amount), 0);
+  const splitRemaining = total - splitSum;
+  const setSplitRow = (i: number, k: "method" | "amount" | "installments", v: string) => setSplitRows((rows) => rows.map((r, idx) => (idx === i ? { ...r, [k]: v } : r)));
 
   // Saldo líquido por forma (recebido - estornado). Para pedidos antigos sem
   // linhas, assume o total na forma principal.
@@ -52,7 +61,10 @@ export function OrderActions({
   }
   const refundable = [...netByMethod.entries()].filter(([, v]) => v > 0);
   const isSplit = paymentMethod === "MULTIPLO" || payments.filter((p) => p.kind === "PAGAMENTO").length > 1;
+  const hasEstorno = payments.some((p) => p.kind === "ESTORNO");
   const canChangeMethod = status !== "CANCELADO" && paymentMethod !== "A_PRAZO" && !isSplit && paymentStatus === "CONFIRMADO";
+  // Dividir (ou re-dividir) o pagamento: disponível para venda confirmada, não a prazo e sem estorno.
+  const canSplit = status !== "CANCELADO" && paymentMethod !== "A_PRAZO" && paymentStatus === "CONFIRMADO" && !hasEstorno && total > 0;
   const canRefund = status !== "CANCELADO" && paymentStatus === "CONFIRMADO" && refundable.length > 0;
 
   function run(fn: () => Promise<{ ok: boolean; error?: string }>, okMsg: string) {
@@ -132,28 +144,70 @@ export function OrderActions({
           </button>
         )}
 
-        {/* Alterar forma de pagamento (item 2) */}
-        {canChangeMethod && (
+        {/* Alterar forma de pagamento — forma única ou pagamento dividido (itens 2 e 9) */}
+        {(canChangeMethod || canSplit) && (
           showChange ? (
             <div className="space-y-2 rounded-[var(--radius)] border border-line p-3">
-              <label className="data-label text-muted">Nova forma de pagamento</label>
-              <select className="field py-2.5" value={changeMethod} onChange={(e) => setChangeMethod(e.target.value)}>
-                <option value="">— escolher —</option>
-                {SPLIT_PAYMENT_METHODS.filter((m) => m !== paymentMethod).map((m) => <option key={m} value={m}>{PAYMENT_METHOD_LABELS[m]}</option>)}
-              </select>
-              <div className="flex gap-2">
-                <button
-                  disabled={pending || !changeMethod}
-                  onClick={() => run(() => changeOrderPaymentMethodAction(number, changeMethod), "Forma de pagamento alterada.")}
-                  className="btn btn-primary flex-1 disabled:opacity-40"
-                >
-                  {pending ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />} Salvar
-                </button>
-                <button onClick={() => { setShowChange(false); setChangeMethod(""); }} className="btn btn-ghost">Voltar</button>
-              </div>
+              {canChangeMethod && canSplit && (
+                <div className="flex gap-1 rounded-[var(--radius)] border border-line p-0.5 text-xs">
+                  <button onClick={() => setChangeMode("single")} className={`flex-1 rounded-[var(--radius)] py-1.5 ${changeMode === "single" ? "bg-orange text-void" : "text-muted"}`}>Forma única</button>
+                  <button onClick={() => setChangeMode("split")} className={`flex-1 rounded-[var(--radius)] py-1.5 ${changeMode === "split" ? "bg-orange text-void" : "text-muted"}`}>Pagamento dividido</button>
+                </div>
+              )}
+
+              {canChangeMethod && changeMode === "single" ? (
+                <>
+                  <label className="data-label text-muted">Nova forma de pagamento</label>
+                  <select className="field py-2.5" value={changeMethod} onChange={(e) => setChangeMethod(e.target.value)}>
+                    <option value="">— escolher —</option>
+                    {SPLIT_PAYMENT_METHODS.filter((m) => m !== paymentMethod).map((m) => <option key={m} value={m}>{PAYMENT_METHOD_LABELS[m]}</option>)}
+                  </select>
+                  <div className="flex gap-2">
+                    <button
+                      disabled={pending || !changeMethod}
+                      onClick={() => run(() => changeOrderPaymentMethodAction(number, changeMethod), "Forma de pagamento alterada.")}
+                      className="btn btn-primary flex-1 disabled:opacity-40"
+                    >
+                      {pending ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />} Salvar
+                    </button>
+                    <button onClick={() => { setShowChange(false); setChangeMethod(""); }} className="btn btn-ghost">Voltar</button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <label className="data-label text-muted">Dividir o total ({formatCents(total)}) entre formas</label>
+                  {splitRows.map((r, i) => (
+                    <div key={i} className="flex flex-wrap items-center gap-2">
+                      <select className="field w-36 py-2 text-sm" value={r.method} onChange={(e) => setSplitRow(i, "method", e.target.value)}>
+                        {SPLIT_PAYMENT_METHODS.map((m) => <option key={m} value={m}>{PAYMENT_METHOD_LABELS[m]}</option>)}
+                      </select>
+                      <input className="field w-24 py-2 text-sm" value={r.amount} onChange={(e) => setSplitRow(i, "amount", e.target.value)} placeholder="0,00" inputMode="decimal" />
+                      {r.method === "CARTAO" && (
+                        <select className="field w-16 py-2 text-sm" value={r.installments} onChange={(e) => setSplitRow(i, "installments", e.target.value)} title="Parcelas">
+                          {Array.from({ length: 12 }, (_, n) => n + 1).map((n) => <option key={n} value={n}>{n}x</option>)}
+                        </select>
+                      )}
+                      <button type="button" onClick={() => { const rest = splitRemaining + toCents(r.amount); setSplitRow(i, "amount", (Math.max(0, rest) / 100).toFixed(2).replace(".", ",")); }} className="btn btn-ghost px-2 py-1.5 text-[0.7rem]" title="Preencher com o restante">restante</button>
+                      {splitRows.length > 2 && <button type="button" onClick={() => setSplitRows((rows) => rows.filter((_, idx) => idx !== i))} className="text-faint hover:text-negative"><X size={14} /></button>}
+                    </div>
+                  ))}
+                  <button type="button" onClick={() => setSplitRows((rows) => [...rows, { method: "PIX_MANUAL", amount: "", installments: "1" }])} className="btn btn-ghost px-2.5 py-1.5 text-xs"><Plus size={13} /> Forma</button>
+                  <p className="text-xs"><span className="text-muted">Soma {formatCents(splitSum)} / {formatCents(total)} — </span><span className={splitRemaining === 0 ? "text-positive" : "text-warning"}>{splitRemaining === 0 ? "✓ confere" : splitRemaining > 0 ? `faltam ${formatCents(splitRemaining)}` : `excede ${formatCents(-splitRemaining)}`}</span></p>
+                  <div className="flex gap-2">
+                    <button
+                      disabled={pending || splitRemaining !== 0 || splitRows.filter((r) => toCents(r.amount) > 0).length < 2}
+                      onClick={() => run(() => changeOrderToSplitAction(number, splitRows.filter((r) => toCents(r.amount) > 0).map((r) => ({ method: r.method, amount: r.amount, installments: r.method === "CARTAO" ? Number(r.installments) || 1 : undefined }))), "Pagamento dividido salvo.")}
+                      className="btn btn-primary flex-1 disabled:opacity-40"
+                    >
+                      {pending ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />} Salvar dividido
+                    </button>
+                    <button onClick={() => setShowChange(false)} className="btn btn-ghost">Voltar</button>
+                  </div>
+                </>
+              )}
             </div>
           ) : (
-            <button onClick={() => setShowChange(true)} className={`${btn} btn-ghost`}>
+            <button onClick={() => { setShowChange(true); setChangeMode(canChangeMethod ? "single" : "split"); }} className={`${btn} btn-ghost`}>
               <RefreshCw size={16} /> Alterar forma de pagamento
             </button>
           )
