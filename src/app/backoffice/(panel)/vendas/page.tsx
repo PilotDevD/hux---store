@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { guardModule } from "@/lib/bo-guard";
 import { getBrandNames } from "@/lib/brands";
 import { getCustomerOptions } from "@/lib/customers";
-import { ambassadorBalancesByEmail } from "@/lib/cashback";
+import { ambassadorRedeemOptions } from "@/lib/cashback";
 import type { InstallmentFee, CardMachineOption } from "@/lib/card-machine-fee";
 import { parseJson } from "@/lib/utils";
 import { formatCents } from "@/lib/money";
@@ -49,7 +49,7 @@ export default async function VendasPage() {
     getCustomerOptions(),
     getBrandNames(),
     db.cardMachine.findMany({ where: { active: true }, orderBy: { name: "asc" } }),
-    ambassadorBalancesByEmail(),
+    ambassadorRedeemOptions(),
   ]);
 
   // commission per seller this month

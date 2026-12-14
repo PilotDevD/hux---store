@@ -146,7 +146,9 @@ export default async function RelatoriosPage({ searchParams }: { searchParams: P
   const ambRows = ambassadors.map((a) => {
     const used = a.coupon ? orders.filter((o) => o.couponId === a.coupon!.id) : [];
     const net = used.reduce((s, o) => s + (o.subtotal - o.discountTotal), 0);
-    return { name: a.name, code: a.coupon?.code ?? "—", count: used.length, net, cashback: Math.round(net * (a.cashbackPct / 100)), pct: a.cashbackPct };
+    // Arredonda por pedido (mesma regra do saldo em Embaixadores) p/ os números baterem.
+    const cashback = used.reduce((s, o) => s + Math.round((o.subtotal - o.discountTotal) * (a.cashbackPct / 100)), 0);
+    return { name: a.name, code: a.coupon?.code ?? "—", count: used.length, net, cashback, pct: a.cashbackPct };
   }).sort((a, b) => b.net - a.net);
   const totalCashback = ambRows.reduce((s, r) => s + r.cashback, 0);
 

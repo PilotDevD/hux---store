@@ -16,6 +16,7 @@ export default async function EmbaixadoresPage() {
 
   // usage pulled straight from the store's confirmed orders that used each coupon
   const couponIds = ambassadors.map((a) => a.couponId).filter(Boolean) as string[];
+  const pctByCoupon = new Map<string, number>(ambassadors.filter((a) => a.couponId).map((a) => [a.couponId!, a.cashbackPct]));
   const orders = couponIds.length
     ? await db.order.findMany({
         where: { couponId: { in: couponIds }, status: { not: "CANCELADO" }, paymentStatus: "CONFIRMADO" },
@@ -23,12 +24,16 @@ export default async function EmbaixadoresPage() {
       })
     : [];
 
-  const byCoupon = new Map<string, { uses: number; revenue: number }>();
+  // "earned" é somado por pedido (arredonda cada venda) para bater exatamente com
+  // o saldo usado no resgate (lib/cashback.ts) e no balcão.
+  const byCoupon = new Map<string, { uses: number; revenue: number; earned: number }>();
   for (const o of orders) {
     if (!o.couponId) continue;
-    const cur = byCoupon.get(o.couponId) ?? { uses: 0, revenue: 0 };
+    const cur = byCoupon.get(o.couponId) ?? { uses: 0, revenue: 0, earned: 0 };
+    const net = o.subtotal - o.discountTotal;
     cur.uses += 1;
-    cur.revenue += o.subtotal - o.discountTotal;
+    cur.revenue += net;
+    cur.earned += Math.round(net * ((pctByCoupon.get(o.couponId) ?? 0) / 100));
     byCoupon.set(o.couponId, cur);
   }
 
@@ -44,8 +49,8 @@ export default async function EmbaixadoresPage() {
   }
 
   const rows: AmbassadorRow[] = ambassadors.map((a) => {
-    const stats = a.couponId ? byCoupon.get(a.couponId) ?? { uses: 0, revenue: 0 } : { uses: 0, revenue: 0 };
-    const earned = Math.round(stats.revenue * (a.cashbackPct / 100));
+    const stats = a.couponId ? byCoupon.get(a.couponId) ?? { uses: 0, revenue: 0, earned: 0 } : { uses: 0, revenue: 0, earned: 0 };
+    const earned = stats.earned;
     const redeemed = redeemedByAmb.get(a.id) ?? 0;
     return {
       id: a.id, name: a.name, email: a.email, phone: a.phone,

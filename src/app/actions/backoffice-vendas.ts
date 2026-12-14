@@ -7,7 +7,7 @@ import { requireModule } from "@/lib/auth";
 import { logAudit } from "@/lib/audit";
 import { computePrice, getActivePromotions } from "@/lib/pricing";
 import { validateCoupon } from "@/lib/coupon";
-import { ambassadorByEmail, ambassadorBalance } from "@/lib/cashback";
+import { ambassadorByEmail, ambassadorById, ambassadorBalance } from "@/lib/cashback";
 import { feeForSale, netAfterFee, type InstallmentFee } from "@/lib/card-machine-fee";
 import { parseReaisToCents, formatCents } from "@/lib/money";
 import { onlyDigits, parseJson, parseDateInput } from "@/lib/utils";
@@ -67,6 +67,7 @@ const schema = z.object({
   couponCode: z.string().optional(),
   cardMachineId: z.string().optional(),
   cashbackUse: z.string().optional(),
+  cashbackAmbassadorId: z.string().optional(), // embaixador escolhido no balcão p/ resgate
   note: z.string().optional(),
   // Vendas a prazo (crediário)
   downPayment: z.string().optional(),
@@ -131,10 +132,12 @@ export async function createManualSaleAction(input: z.input<typeof schema>): Pro
   let total = subtotal - discountTotal;
 
   // --- cashback de embaixador (resgate) ---
+  // O embaixador pode ser escolhido diretamente no balcão (por id) — assim ele
+  // resgata mesmo sem e-mail casado no cadastro do cliente. Fallback: casar por e-mail.
   let cashbackApplied = 0;
   let cashbackAmbassadorId: string | null = null;
-  if (d.cashbackUse && snapEmail) {
-    const amb = await ambassadorByEmail(snapEmail);
+  if (d.cashbackUse) {
+    const amb = (await ambassadorById(d.cashbackAmbassadorId)) ?? (snapEmail ? await ambassadorByEmail(snapEmail) : null);
     if (amb) {
       const balance = await ambassadorBalance(amb);
       cashbackApplied = Math.max(0, Math.min(parseReaisToCents(d.cashbackUse), balance, total));

@@ -13,7 +13,7 @@ import { feeForSale, netAfterFee, type CardMachineOption } from "@/lib/card-mach
 
 export type VariantOption = { id: string; label: string; stock: number; price: number; search?: string };
 export type CustomerOption = { id: string; name: string; phone: string | null; email: string | null };
-export type AmbassadorBalance = { email: string; balance: number };
+export type AmbassadorBalance = { id: string; name: string; code: string; email: string | null; balance: number };
 
 export function VendasManager({
   variants, sellers, customers, machines, ambassadors,
@@ -50,6 +50,7 @@ export function VendasManager({
   // Maquininha + cashback de embaixador
   const [machineId, setMachineId] = useState("");
   const [cashbackUse, setCashbackUse] = useState("");
+  const [cashbackAmbId, setCashbackAmbId] = useState(""); // embaixador escolhido p/ resgate
   // Venda a prazo (crediário)
   const [downPayment, setDownPayment] = useState("");
   const [aprazoParcelas, setAprazoParcelas] = useState("2");
@@ -92,9 +93,12 @@ export function VendasManager({
   const discountTotalCents = Math.min(subtotal, couponDiscountCents + manualDiscountCents);
   const preCashbackTotal = Math.max(0, subtotal - discountTotalCents);
 
-  // Cashback de embaixador: disponível se o cliente é um embaixador com saldo.
+  // Cashback de embaixador: escolha o embaixador na lista (resgata mesmo sem
+  // e-mail casado). Se o cliente tiver e-mail de embaixador, já vem selecionado.
   const custEmail = (selectedCustomer?.email ?? newEmail ?? "").trim().toLowerCase();
-  const ambBalance = custEmail ? (ambassadors.find((a) => a.email.toLowerCase() === custEmail)?.balance ?? 0) : 0;
+  const emailMatch = custEmail ? ambassadors.find((a) => (a.email ?? "").toLowerCase() === custEmail) : undefined;
+  const selectedAmb = ambassadors.find((a) => a.id === cashbackAmbId) ?? emailMatch ?? null;
+  const ambBalance = selectedAmb?.balance ?? 0;
   const cashbackMax = Math.min(ambBalance, preCashbackTotal);
   const cashbackCents = Math.min(cashbackMax, toCents(cashbackUse));
 
@@ -113,7 +117,7 @@ export function VendasManager({
   function add(v: VariantOption) { setCart((c) => (c.some((x) => x.v.id === v.id) ? c : [...c, { v, qty: 1 }])); setSearch(""); }
   function setQty(id: string, qty: number) { setCart((c) => c.map((x) => (x.v.id === id ? { ...x, qty: Math.max(1, Math.min(x.v.stock, qty)) } : x))); }
   function resetCustomer() { setSelectedCustomer(null); setCustSearch(""); setNewMode(false); setNewName(""); setNewPhone(""); setNewEmail(""); }
-  function reset() { resetCustomer(); setMethod("DINHEIRO"); setInstallments("1"); setDiscount(""); setNote(""); setCart([]); setSearch(""); setDownPayment(""); setAprazoParcelas("2"); setFirstDueDate(""); setCouponInput(""); setCoupon(null); setMachineId(""); setCashbackUse(""); setSplitRows([{ method: "DINHEIRO", amount: "", installments: "1" }, { method: "CARTAO", amount: "", installments: "1" }]); }
+  function reset() { resetCustomer(); setMethod("DINHEIRO"); setInstallments("1"); setDiscount(""); setNote(""); setCart([]); setSearch(""); setDownPayment(""); setAprazoParcelas("2"); setFirstDueDate(""); setCouponInput(""); setCoupon(null); setMachineId(""); setCashbackUse(""); setCashbackAmbId(""); setSplitRows([{ method: "DINHEIRO", amount: "", installments: "1" }, { method: "CARTAO", amount: "", installments: "1" }]); }
 
   // Pagamento dividido: soma e saldo restante.
   const isSplit = method === "MULTIPLO";
@@ -164,6 +168,7 @@ export function VendasManager({
       couponCode: coupon?.code,
       cardMachineId: machine && !isSplit ? machine.id : undefined,
       cashbackUse: cashbackCents > 0 ? cashbackUse : undefined,
+      cashbackAmbassadorId: cashbackCents > 0 ? selectedAmb?.id : undefined,
       discount, note, items: cart.map((x) => ({ variantId: x.v.id, qty: x.qty })),
     });
     setBusy(false);
@@ -326,17 +331,33 @@ export function VendasManager({
             </div>
           )}
 
-          {ambBalance > 0 && (
+          {ambassadors.length > 0 && (
             <div className="rounded-[var(--radius)] border border-brand/40 bg-brand/5 p-3">
               <div className="flex items-center justify-between">
-                <span className={label + " !mb-0"}>Cashback do embaixador</span>
-                <span className="text-xs text-muted">saldo {formatCents(ambBalance)}</span>
+                <span className={label + " !mb-0"}>Cashback de embaixador</span>
+                {selectedAmb && <span className="text-xs text-muted">saldo {formatCents(ambBalance)}</span>}
               </div>
-              <div className="mt-2 flex items-center gap-2">
-                <input className="field py-2" value={cashbackUse} onChange={(e) => setCashbackUse(e.target.value)} placeholder="0,00" inputMode="decimal" />
-                <button type="button" onClick={() => setCashbackUse((cashbackMax / 100).toFixed(2).replace(".", ","))} className="btn btn-ghost px-3 py-2 text-xs">Usar máx.</button>
-              </div>
-              {cashbackCents > 0 && <p className="mt-1 text-xs text-brand">− {formatCents(cashbackCents)} de cashback aplicado.</p>}
+              <select
+                className="field mt-2 py-2"
+                value={selectedAmb?.id ?? ""}
+                onChange={(e) => { setCashbackAmbId(e.target.value); setCashbackUse(""); }}
+              >
+                <option value="">— Nenhum (sem resgate) —</option>
+                {ambassadors.map((a) => (
+                  <option key={a.id} value={a.id}>{a.name} · {a.code} · saldo {formatCents(a.balance)}</option>
+                ))}
+              </select>
+              {selectedAmb && (
+                <>
+                  <div className="mt-2 flex items-center gap-2">
+                    <input className="field py-2" value={cashbackUse} onChange={(e) => setCashbackUse(e.target.value)} placeholder="0,00" inputMode="decimal" />
+                    <button type="button" onClick={() => setCashbackUse((cashbackMax / 100).toFixed(2).replace(".", ","))} className="btn btn-ghost px-3 py-2 text-xs">Usar máx.</button>
+                  </div>
+                  {cashbackCents > 0
+                    ? <p className="mt-1 text-xs text-brand">− {formatCents(cashbackCents)} de cashback aplicado.</p>
+                    : <p className="mt-1 text-xs text-muted">Resgate até {formatCents(cashbackMax)} desta venda.</p>}
+                </>
+              )}
             </div>
           )}
 
