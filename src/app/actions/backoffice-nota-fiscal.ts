@@ -47,13 +47,16 @@ export async function registerNfAction(input: {
       const qty = Math.max(1, Math.floor(Number(raw.qty) || 1));
       const costCents = reaisToCents(Number(String(raw.unitCost).replace(",", ".")) || 0);
 
-      // match existing active variant (brand+type+size+color)
+      // match existing variant (brand+type+size+color), active OR not — restocking
+      // a deactivated twin and reactivating it avoids creating a duplicate variant
+      // that would split the stock. Prefer an active one if several exist.
       const variant = await db.productVariant.findFirst({
-        where: { active: true, size, color: { equals: color, mode: "insensitive" }, product: { brand, type, active: true } },
+        where: { size, color: { equals: color, mode: "insensitive" }, product: { brand, type, active: true } },
+        orderBy: { active: "desc" },
       });
 
       if (variant) {
-        await db.productVariant.update({ where: { id: variant.id }, data: { stock: { increment: qty }, cost: costCents || variant.cost } });
+        await db.productVariant.update({ where: { id: variant.id }, data: { stock: { increment: qty }, cost: costCents || variant.cost, active: true } });
         await db.stockMovement.create({ data: { variantId: variant.id, type: "ENTRADA", qty, reason: `Nota fiscal — ${supplier}`, userId: staff.id } });
         updated++;
       } else {

@@ -161,9 +161,14 @@ export function StockTable({ rows }: { rows: StockRow[] }) {
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium">{r.productName}</p>
                 <p className="font-mono text-xs text-muted">{r.brand} · {PRODUCT_TYPE_LABELS[r.type as keyof typeof PRODUCT_TYPE_LABELS] ?? r.type}</p>
+                {/* Mobile: mostra cor · tamanho · SKU (no desktop vão em colunas próprias). */}
+                <p className="mt-0.5 text-xs text-ink-soft md:hidden">
+                  <span className="font-semibold">{r.color} · {SIZE_LABELS[r.size as keyof typeof SIZE_LABELS] ?? r.size}</span>
+                  <span className="ml-1 font-mono text-faint">{r.sku}</span>
+                </p>
               </div>
               <span className="hidden font-mono text-xs text-muted md:block">{r.sku}</span>
-              <span className="hidden text-sm text-ink-soft md:block">{r.color} · {r.size}</span>
+              <span className="hidden text-sm text-ink-soft md:block">{r.color} · {SIZE_LABELS[r.size as keyof typeof SIZE_LABELS] ?? r.size}</span>
               <span className={cn("font-mono text-sm font-bold", r.stock === 0 ? "text-negative" : r.stock <= 3 ? "text-warning" : "text-ink")}>{r.stock} un</span>
               <div className="flex items-center gap-1.5">
                 <RowAdjust row={r} />

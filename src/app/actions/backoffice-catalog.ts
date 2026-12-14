@@ -10,6 +10,7 @@ import { logAudit } from "@/lib/audit";
 import { slugify } from "@/lib/utils";
 import { parseReaisToCents } from "@/lib/money";
 import { posterVariants } from "@/lib/poster";
+import { variantKey } from "@/lib/variant-key";
 import {
   GENDERS, PRODUCT_TYPES, SIZES, PROMOTION_TYPES, PROMOTION_SCOPES,
   COUPON_TYPES, MOVEMENT_TYPES, type ProductType,
@@ -138,9 +139,11 @@ export async function upsertProductAction(
         },
       });
 
-      // sync variants
+      // sync variants — sellers may NOT remove variants from stock (só admin/gerente).
+      // Removing a variant row and saving would deactivate it (= tirar do estoque),
+      // so for vendedores we keep every existing variant untouched.
       const keepIds = new Set(p.variants.filter((v) => v.id).map((v) => v.id));
-      const toDelete = existing.variants.filter((v) => !keepIds.has(v.id));
+      const toDelete = isSeller ? [] : existing.variants.filter((v) => !keepIds.has(v.id));
       for (const v of toDelete) {
         await db.productVariant.update({ where: { id: v.id }, data: { active: false } });
       }
@@ -232,7 +235,19 @@ export async function upsertProductAction(
     const clash = await db.product.findUnique({ where: { slug } });
     if (clash) slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
 
-    const firstColor = p.variants[0];
+    // Dedupe submitted variants by (size+color): two rows for the same size/color
+    // would create duplicate variants and split the stock (root cause of
+    // "vendido mas aparece disponível" / "lançado mas some"). Sum their stock.
+    const dedup = new Map<string, (typeof p.variants)[number]>();
+    for (const v of p.variants) {
+      const k = variantKey(v.size, v.color);
+      const cur = dedup.get(k);
+      if (!cur) dedup.set(k, { ...v });
+      else cur.stock += v.stock;
+    }
+    const createVariants = Array.from(dedup.values());
+
+    const firstColor = createVariants[0];
     let images = p.images?.filter(Boolean) ?? [];
     if (images.length === 0) {
       images = writePosters(slug, {
@@ -249,7 +264,7 @@ export async function upsertProductAction(
         basePrice, compareAtPrice: compareAt, collectionId: p.collectionId || null,
         featured: !!p.featured, active: p.active ?? true, images: JSON.stringify(images),
         variants: {
-          create: p.variants.map((v, idx) => ({
+          create: createVariants.map((v, idx) => ({
             size: v.size, color: v.color, colorHex: v.colorHex || null,
             image: v.image || null,
             stock: v.stock,
@@ -286,8 +301,9 @@ export async function toggleProductActiveAction(id: string, active: boolean) {
 }
 
 /** Soft delete: deactivate the product (keeps it out of the store, preserves data). */
-export async function deleteProductAction(id: string) {
+export async function deleteProductAction(id: string): Promise<{ ok: boolean; error?: string }> {
   const staff = await requireModule("produtos");
+  if (staff.role === "VENDEDOR") return { ok: false, error: "Vendedores não podem excluir produtos nem removê-los do estoque." };
   const p = await db.product.update({ where: { id }, data: { active: false } });
   await db.productVariant.updateMany({ where: { productId: id }, data: { active: false } });
   await logAudit({ staff, action: "DELETE", entity: "Produto", entityId: id, summary: `Removeu (desativou) o produto "${p.name}"` });
@@ -305,6 +321,7 @@ export async function hardDeleteProductAction(
   id: string,
 ): Promise<{ ok: boolean; error?: string }> {
   const staff = await requireModule("produtos");
+  if (staff.role === "VENDEDOR") return { ok: false, error: "Vendedores não podem excluir produtos nem removê-los do estoque." };
   const product = await db.product.findUnique({ where: { id }, include: { variants: true } });
   if (!product) return { ok: false, error: "Produto não encontrado." };
 

@@ -1,6 +1,7 @@
 import "server-only";
 import { db } from "./db";
 import { parseJson, cleanImages, cleanImageUrl } from "./utils";
+import { variantKey } from "./variant-key";
 import { computePrice, getActivePromotions, type ActivePromotion } from "./pricing";
 import type { Prisma } from "@prisma/client";
 
@@ -176,6 +177,22 @@ export async function getProductBySlug(slug: string): Promise<ProductDetail | nu
     else if (!cur.image && vImg) cur.image = vImg; // completa a foto se outra variante da cor tiver
   }
 
+  // Merge duplicate (size+color) variants: sum their stock and point the "buy"
+  // action at the twin that actually holds units. Without this, a split twin at
+  // 0 can make a size unbuyable while the card still shows it as available.
+  const groups = new Map<string, typeof p.variants>();
+  for (const v of p.variants) {
+    const k = variantKey(v.size, v.color);
+    const arr = groups.get(k) ?? [];
+    arr.push(v);
+    groups.set(k, arr);
+  }
+  const mergedVariants = Array.from(groups.values()).map((arr) => {
+    const rep = arr.reduce((a, b) => (b.stock > a.stock ? b : a));
+    const stock = arr.reduce((s, v) => s + v.stock, 0);
+    return { id: rep.id, size: rep.size, color: rep.color, colorHex: rep.colorHex, priceOverride: rep.priceOverride, sku: rep.sku, stock };
+  });
+
   return {
     id: p.id,
     slug: p.slug,
@@ -191,7 +208,7 @@ export async function getProductBySlug(slug: string): Promise<ProductDetail | nu
     promotionName,
     images,
     collection: p.collection ? { slug: p.collection.slug, name: p.collection.name } : null,
-    variants: p.variants.map((v) => ({
+    variants: mergedVariants.map((v) => ({
       id: v.id,
       size: v.size,
       color: v.color,
@@ -201,8 +218,8 @@ export async function getProductBySlug(slug: string): Promise<ProductDetail | nu
       sku: v.sku,
     })),
     colors: Array.from(colorsMap.entries()).map(([name, v]) => ({ name, hex: v.hex, image: v.image })),
-    sizes: Array.from(new Set(p.variants.map((v) => v.size))),
-    totalStock: p.variants.reduce((s, v) => s + v.stock, 0),
+    sizes: Array.from(new Set(mergedVariants.map((v) => v.size))),
+    totalStock: mergedVariants.reduce((s, v) => s + v.stock, 0),
   };
 }
 
