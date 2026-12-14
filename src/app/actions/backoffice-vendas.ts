@@ -55,7 +55,7 @@ const schema = z.object({
   customerPhone: z.string().optional(),
   customerEmail: z.string().optional(),
   sellerId: z.string().optional(),
-  paymentMethod: z.enum([...MANUAL_PAYMENT_METHODS, "MULTIPLO"]),
+  paymentMethod: z.enum([...MANUAL_PAYMENT_METHODS, "MULTIPLO", "CREDIARIO"]),
   cardInstallments: z.coerce.number().int().min(1).max(12).optional(),
   // Pagamento dividido (item 2): quando paymentMethod === "MULTIPLO".
   payments: z.array(z.object({
@@ -152,7 +152,8 @@ export async function createManualSaleAction(input: z.input<typeof schema>): Pro
   let cardMachineId: string | null = null;
   let cardFeePct: number | null = null;
   let netReceived: number | null = null;
-  if (d.cardMachineId && !isSplit) {
+  const isCrediario = d.paymentMethod === "CREDIARIO";
+  if (d.cardMachineId && !isSplit && !isCrediario) {
     const m = await db.cardMachine.findUnique({ where: { id: d.cardMachineId } });
     if (m && m.active) {
       const opt = { id: m.id, name: m.name, provider: m.provider, debitFee: m.debitFee, creditFee: m.creditFee, pixFee: m.pixFee, installmentFees: parseJson<InstallmentFee[]>(m.installmentFees, []) };
@@ -180,7 +181,7 @@ export async function createManualSaleAction(input: z.input<typeof schema>): Pro
     const sum = rows.reduce((s, r) => s + r.amount, 0);
     if (sum !== total) return { ok: false, error: `A soma das formas (${formatCents(sum)}) deve ser igual ao total da venda (${formatCents(total)}).` };
     payRows = rows;
-  } else if (!isAprazo) {
+  } else if (!isAprazo && !isCrediario) {
     payRows = [{ method: d.paymentMethod, amount: total, installments: d.paymentMethod === "CARTAO" ? (d.cardInstallments ?? 1) : null }];
   }
   const cashPortion = payRows.filter((r) => r.method === "DINHEIRO").reduce((s, r) => s + r.amount, 0);
@@ -220,9 +221,9 @@ export async function createManualSaleAction(input: z.input<typeof schema>): Pro
       await tx.order.create({
         data: {
           number, customerId: resolvedCustomerId, channel: "MANUAL",
-          status: isAprazo ? "ENTREGUE" : "PAGO",
+          status: isAprazo || isCrediario ? "ENTREGUE" : "PAGO",
           paymentMethod: d.paymentMethod,
-          paymentStatus: isAprazo ? "PENDENTE" : "CONFIRMADO",
+          paymentStatus: isAprazo || isCrediario ? "PENDENTE" : "CONFIRMADO",
           cardInstallments: d.paymentMethod === "CARTAO" ? (d.cardInstallments ?? 1) : splitCardInstallments,
           downPayment: isAprazo ? entrada : 0,
           couponId, couponCode,
@@ -231,16 +232,18 @@ export async function createManualSaleAction(input: z.input<typeof schema>): Pro
           subtotal, discountTotal, shippingTotal: 0, total, costTotal,
           shippingLabel: "Venda física / balcão", addressSnapshot: "{}",
           customerSnapshot: JSON.stringify({ name: snapName, email: snapEmail, phone: snapPhone }),
-          paidAt: isAprazo ? null : new Date(),
+          paidAt: isAprazo || isCrediario ? null : new Date(),
           handledById: staff.id, soldByUserId: seller.id, soldByName: seller.displayName,
           notes: d.note || null,
           items: { create: lines.map((l) => ({ variantId: l.variantId, brand: l.brand, productName: l.productName, type: l.type, size: l.size, color: l.color, sku: l.sku, unitPrice: l.unitPrice, unitCost: l.unitCost, qty: l.qty, lineTotal: l.unitPrice * l.qty })) },
           events: {
             create: [{
-              status: isAprazo ? "ENTREGUE" : "PAGO",
+              status: isAprazo || isCrediario ? "ENTREGUE" : "PAGO",
               note: isAprazo
                 ? `Venda a prazo. Entrada ${formatCents(entrada)} + ${aprazoPlan.length}x. Produto entregue ao cliente.`
-                : "Venda física registrada.",
+                : isCrediario
+                  ? `Venda no crediário de ${snapName}. Lançada na conta do cliente (${formatCents(total)}).`
+                  : "Venda física registrada.",
             }],
           },
           installments: isAprazo && aprazoPlan.length
@@ -256,7 +259,7 @@ export async function createManualSaleAction(input: z.input<typeof schema>): Pro
       }
       // Caixa: a parcela em dinheiro da venda entra automaticamente no caixa físico
       // (em venda dividida, só a parte paga em dinheiro).
-      if (!isAprazo && cashPortion > 0) {
+      if (!isAprazo && !isCrediario && cashPortion > 0) {
         await tx.cashEntry.create({
           data: { kind: "ENTRADA", amount: cashPortion, note: `Venda ${number} (dinheiro)`, userId: staff.id, userName: staff.displayName },
         });
@@ -269,6 +272,8 @@ export async function createManualSaleAction(input: z.input<typeof schema>): Pro
     staff, action: "SALE", entity: "Venda", entityId: number,
     summary: isAprazo
       ? `Venda a prazo ${number} — ${snapName} (${formatCents(total)}, entrada ${formatCents(entrada)}, ${aprazoPlan.length}x), vendedor ${seller.displayName}`
+      : isCrediario
+      ? `Venda no crediário ${number} — ${snapName} (${formatCents(total)}), vendedor ${seller.displayName}`
       : isSplit
         ? `Venda física ${number} — ${snapName} (${formatCents(total)}, dividido: ${payRows.map((r) => `${r.method.toLowerCase()} ${formatCents(r.amount)}`).join(" + ")}${cashbackApplied > 0 ? `, cashback ${formatCents(cashbackApplied)}` : ""}), vendedor ${seller.displayName}`
         : `Venda física ${number} — ${snapName} (${formatCents(total)}, ${d.paymentMethod === "DINHEIRO" ? "dinheiro" : d.paymentMethod.toLowerCase()}${cashbackApplied > 0 ? `, cashback ${formatCents(cashbackApplied)}` : ""}), vendedor ${seller.displayName}`,
@@ -276,6 +281,7 @@ export async function createManualSaleAction(input: z.input<typeof schema>): Pro
   revalidatePath("/backoffice/clientes");
   revalidatePath("/backoffice/vendas");
   revalidatePath("/backoffice/a-prazo");
+  revalidatePath("/backoffice/crediario");
   revalidatePath("/backoffice/pedidos");
   revalidatePath("/backoffice/estoque");
   revalidatePath("/backoffice");

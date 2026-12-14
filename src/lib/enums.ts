@@ -126,7 +126,8 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
   CARTAO: "Cartão de crédito",
   DINHEIRO: "Dinheiro",
   DEBITO: "Cartão de débito",
-  A_PRAZO: "A prazo (crediário)",
+  A_PRAZO: "A prazo (parcelado)",
+  CREDIARIO: "Crediário (conta do cliente)",
   MULTIPLO: "Pagamento dividido",
 };
 
@@ -213,6 +214,7 @@ export const MODULES = [
   { id: "pedidos", label: "Pedidos" },
   { id: "vendas", label: "Vendas" },
   { id: "aprazo", label: "Vendas a prazo" },
+  { id: "crediario", label: "Crediário" },
   { id: "trocas", label: "Trocas & Devoluções" },
   { id: "boletos", label: "Boletos" },
   { id: "reservas", label: "Reservas" },

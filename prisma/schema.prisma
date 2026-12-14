@@ -712,6 +712,25 @@ model Ambassador {
   coupon Coupon? @relation(fields: [couponId], references: [id], onDelete: SetNull)
 }
 
+// ----------------------------- Crediário (conta do cliente) -----------------
+// Diferente de "vendas a prazo" (parcelas fixas com vencimento): o crediário é
+// uma CONTA ABERTA por cliente — vendas lançadas no decorrer do mês (orders com
+// paymentMethod="CREDIARIO") e o cliente paga valores livres quando quiser. Cada
+// pagamento é uma linha aqui; o saldo = total comprado no crediário − total pago.
+model CrediarioPayment {
+  id           String   @id @default(cuid())
+  customerId   String
+  customerName String
+  amount       Int      // cents (sempre positivo)
+  method       String   @default("DINHEIRO") // DINHEIRO | PIX_MANUAL | DEBITO | CARTAO
+  note         String?
+  userId       String?
+  userName     String?
+  createdAt    DateTime @default(now())
+
+  @@index([customerId])
+}
+
 // ----------------------------- Caixa (dinheiro em espécie) -------------------
 // Lançamentos manuais de entrada/saída de dinheiro em espécie no caixa da loja.
 model CashEntry {

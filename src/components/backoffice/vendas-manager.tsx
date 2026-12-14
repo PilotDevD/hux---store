@@ -237,6 +237,7 @@ export function VendasManager({
               <select className="field" value={method} onChange={(e) => setMethod(e.target.value)}>
                 {MANUAL_PAYMENT_METHODS.map((m) => <option key={m} value={m}>{PAYMENT_METHOD_LABELS[m]}</option>)}
                 <option value="MULTIPLO">{PAYMENT_METHOD_LABELS.MULTIPLO}</option>
+                <option value="CREDIARIO">{PAYMENT_METHOD_LABELS.CREDIARIO}</option>
               </select>
             </label>
             {method === "CARTAO" && (
@@ -379,6 +380,12 @@ export function VendasManager({
                   ? <>Financiado <strong>{formatCents(financedCents)}</strong> em <strong>{nParcelas}x</strong> de aprox. <strong>{formatCents(perParcela)}</strong>{entradaCents > 0 ? <> · entrada {formatCents(entradaCents)}</> : null}. Se o vencimento ficar em branco, começa no próximo mês.</>
                   : <span className="text-negative">A entrada precisa ser menor que o total ({formatCents(totalCents)}).</span>}
               </p>
+            </div>
+          )}
+
+          {method === "CREDIARIO" && (
+            <div className="rounded-[var(--radius)] border border-orange/30 bg-orange/5 p-4 text-xs text-ink-soft">
+              Venda lançada no <strong>crediário do cliente</strong> (conta aberta). O produto sai do estoque agora e o valor entra como saldo devedor — o cliente paga quando quiser, pela aba <strong>Crediário</strong>. Exige um cliente identificado.
             </div>
           )}
 
